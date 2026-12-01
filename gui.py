@@ -17,29 +17,17 @@ import webbrowser
 dogsGender = ["Hündinen", "Rüden", "Welpen_Madchen", "Welpen_und_Junghunde", "Pflegestelle"]
 ALL_LABEL = "Alle"
 
-# Fraction of the bar reserved for the upfront scan pass (finding out how
-# many new dogs actually need downloading), before any real work starts.
 SCAN_WEIGHT = 0.05
 WORK_WEIGHT = 1.0 - SCAN_WEIGHT
 
-# Proportional deletion guard: if a scrape would delete more than this fraction
-# of a category's existing folders (and the category is non-trivially sized),
-# treat it as a probable broken/partial scrape and refuse to delete. This is the
-# defence against a half-loaded page classifying real dogs as "adopted".
 MAX_DELETE_FRACTION = 0.5
 MIN_FOLDERS_FOR_GUARD = 5
 
 
-# --------------------------------------------------------------------------- #
-# Theme-aware colours
-# --------------------------------------------------------------------------- #
-# Every value is a (light, dark) pair. CTk widgets accept the tuple directly and
-# pick the right one for the current appearance mode. The classic-Tk text tags
-# don't, so we resolve them per render via _pick() and re-apply on each redraw.
 PALETTE = {
     "base":      ("#1a3a52", "#dfe9f2"),
     "header":    ("#1a3a52", "#7fb8e6"),
-    "section":   ("#c2c2c2", "#4a4a4a"),   # subtle separators
+    "section":   ("#c2c2c2", "#4a4a4a"),
     "new":       ("#2e7d32", "#66bb6a"),
     "gone":      ("#c0392b", "#ff7043"),
     "stayed":    ("#1565c0", "#5dade2"),
@@ -61,11 +49,6 @@ def _pick(key):
 
 
 def _configure_output_tags(output):
-    """(Re)apply the textbox tag colours for the current light/dark mode.
-
-    Called at the start of every render so switching OS themes never leaves
-    dark-on-dark or white-on-white text.
-    """
     output.configure(text_color=PALETTE["base"])
     for key in ("header", "section", "new", "gone", "stayed", "none", "timestamp", "stats"):
         output.tag_config(key, foreground=_pick(key))
@@ -77,15 +60,11 @@ def _configure_output_tags(output):
     output.tag_config("doglink_hover", background=hover_bg, foreground=dl_fg, **common)
 
 
-# --------------------------------------------------------------------------- #
-# Small helpers
-# --------------------------------------------------------------------------- #
 def set_status(status_var, msg):
     status_var.set(msg)
 
 
 def _append_output(output, msg):
-    """Append text to the output box. MUST be called on the Tk main thread."""
     output.configure(state="normal")
     output.insert(ctk.END, msg)
     output.see(ctk.END)
@@ -93,8 +72,6 @@ def _append_output(output, msg):
 
 
 def _set_progress(progress_bar, progress_label, fraction):
-    """Update the determinate progress bar + its percentage label.
-    MUST be called on the Tk main thread."""
     progress_bar.set(fraction)
     progress_label.configure(text=f"{round(fraction * 100)}%")
 
@@ -107,12 +84,7 @@ def set_buttons_state(buttons, state):
             pass
 
 
-# --------------------------------------------------------------------------- #
-# Scan / apply (no side effects during scan)
-# --------------------------------------------------------------------------- #
 class GenderPlan:
-    """The outcome of scanning one category: what a run *would* create/delete."""
-
     def __init__(self, gender, doglist=None, error=None):
         self.gender = gender
         self.doglist = doglist
@@ -121,7 +93,6 @@ class GenderPlan:
         self.happy = doglist.happy_dogs() if doglist else []
         self.existing = doglist.existingList if doglist else []
         self.online_count = len(doglist.internetList) if doglist else 0
-        # Proportional guard: block deletions that look like a broken scrape.
         self.delete_blocked = bool(
             doglist
             and len(self.existing) >= MIN_FOLDERS_FOR_GUARD
@@ -131,9 +102,6 @@ class GenderPlan:
 
 
 def scan_all(log, progress=None):
-    """Scan every category (listing fetch + local diff). No folders are written
-    or deleted. Each category is isolated: one failing scrape doesn't abort the
-    rest, it just yields a plan flagged with an error."""
     plans = []
     for i, gender in enumerate(dogsGender, start=1):
         try:
@@ -154,8 +122,6 @@ def _new_summary():
 
 
 def apply_all(plans, log, progress):
-    """Execute the plans: (re)write reports, create new dogs, delete adopted ones
-    (unless blocked). Returns a summary dict of what actually happened."""
     total_work = sum(
         len(p.new) + (0 if p.delete_blocked else len(p.happy))
         for p in plans if not p.error
@@ -176,9 +142,6 @@ def apply_all(plans, log, progress):
             continue
 
         log(f"\n{display}:\n")
-        # Only overwrite the report when the scrape is trustworthy. A suspected
-        # partial scrape keeps its previous (good) report instead of asserting
-        # stale/wrong data with a fresh timestamp.
         if not p.delete_blocked:
             create_report(p.doglist, p.gender)
 
@@ -208,7 +171,6 @@ def apply_all(plans, log, progress):
 
 
 def summarize_plans(plans):
-    """Return (lines, n_new, n_del, n_blocked, n_error) for previews/dialogs."""
     lines = []
     n_new = n_del = n_blocked = n_error = 0
     for p in plans:
@@ -243,11 +205,7 @@ def _summary_line(summary):
     return " · ".join(parts)
 
 
-# --------------------------------------------------------------------------- #
-# Report parsing / display
-# --------------------------------------------------------------------------- #
 def parse_report_section(report_text, section):
-    # section: 'NEUE:' / 'ABGEHOLT:' / 'GEBLIEBEN:' (upper-case)
     lines = report_text.splitlines()
     in_section = False
     dogs = []
@@ -296,16 +254,10 @@ def open_dog_folder(gender, dog):
 
 
 def insert_dog_link(output, emoji, gender, dog):
-    """Insert a clickable dog name that opens its local folder on click.
-
-    The emoji is inserted separately and left untagged so that astral-plane
-    emoji widths never corrupt the character-index maths used for the link range
-    (the old implementation was fragile for exactly that reason).
-    """
     output.insert(ctk.END, f"{emoji} ")
     output.insert(ctk.END, dog + "\n")
-    end_idx = output.index(f"{ctk.END}-2c")            # the '\n' we just added
-    start_idx = output.index(f"{end_idx}-{len(dog)}c")  # names are BMP -> len is exact
+    end_idx = output.index(f"{ctk.END}-2c")
+    start_idx = output.index(f"{end_idx}-{len(dog)}c")
     tag_name = f"link::{gender}::{dog}"
     output.tag_add("doglink", start_idx, end_idx)
     output.tag_add(tag_name, start_idx, end_idx)
@@ -318,8 +270,6 @@ def insert_dog_link(output, emoji, gender, dog):
 
 def show_category(output, status_var, section, title, emoji, tag, clickable,
                   search_term="", gender_filter="ALL"):
-    """Render one report section (NEUE / ABGEHOLT / GEBLIEBEN), optionally
-    filtered to a single category and/or a search term."""
     _configure_output_tags(output)
     output.configure(state="normal")
     output.delete(1.0, ctk.END)
@@ -376,7 +326,6 @@ def show_new_dogs(output, status_var, search_term="", gender_filter="ALL"):
 
 
 def show_gone_dogs(output, status_var, search_term="", gender_filter="ALL"):
-    # Adopted dogs' folders are deleted, so there is nothing to open -> not clickable.
     show_category(output, status_var, "ABGEHOLT:", "Abgeholt", "🎊", "gone", False,
                   search_term, gender_filter)
 
@@ -387,9 +336,6 @@ def show_stayed_dogs(output, status_var, search_term="", gender_filter="ALL"):
 
 
 def show_changed_dogs(output, status_var, search_term="", gender_filter="ALL"):
-    """Dogs dogwatch found changed (description / price / first photo / photo
-    count), each with its reasons. The dog is still in the shelter, so the name
-    is clickable."""
     _configure_output_tags(output)
     output.configure(state="normal")
     output.delete(1.0, ctk.END)
@@ -422,8 +368,8 @@ def show_changed_dogs(output, status_var, search_term="", gender_filter="ALL"):
 
     if not have_report:
         output.insert(ctk.END,
-                      "\nNoch keine Daten. Führe „🐶 Wooff!“ aus; die Änderungsprüfung läuft "
-                      "danach im Hintergrund.\n", "none")
+                      "\nNoch keine Daten. Führe „🔍 Änderungen prüfen“ aus; der erste Lauf "
+                      "speichert nur die Ausgangswerte.\n", "none")
     elif search_term:
         output.insert(ctk.END, f"\n📊 {shown} von {total} Treffer für „{search_term}“\n", "stats")
     else:
@@ -438,7 +384,6 @@ def show_changed_dogs(output, status_var, search_term="", gender_filter="ALL"):
 
 
 def _render_preview(output, plans):
-    """Read-only preview of what a run WOULD change (nothing is written)."""
     _configure_output_tags(output)
     output.configure(state="normal")
     output.delete(1.0, ctk.END)
@@ -469,7 +414,6 @@ def _render_preview(output, plans):
 
 
 def confirm_apply(root, lines, n_new, n_del, n_blocked, n_error):
-    """Modal confirmation before any deletion. Returns True to proceed."""
     dialog = ctk.CTkToplevel(root)
     dialog.title("Änderungen bestätigen")
     dialog.geometry("500x460")
@@ -520,9 +464,6 @@ def confirm_apply(root, lines, n_new, n_del, n_blocked, n_error):
     return result["ok"]
 
 
-# --------------------------------------------------------------------------- #
-# Statistics dashboard
-# --------------------------------------------------------------------------- #
 def show_statistics_dashboard(root):
     stats_window = ctk.CTkToplevel(root)
     stats_window.title("📊 Statistik")
@@ -601,9 +542,6 @@ def show_statistics_dashboard(root):
     stats_window.after(50, stats_window.lift)
 
 
-# --------------------------------------------------------------------------- #
-# Main window
-# --------------------------------------------------------------------------- #
 def main():
     ctk.set_appearance_mode("system")
     ctk.set_default_color_theme("blue")
@@ -624,11 +562,9 @@ def main():
     title = ctk.CTkLabel(root, text="🐾 Kesha Dog Manager", font=header_font)
     title.pack(pady=(10, 0))
 
-    # --- Sidebar ---------------------------------------------------------- #
     left_frame = ctk.CTkFrame(root, fg_color="transparent")
     left_frame.pack(side="left", fill="y", padx=10, pady=10, anchor="n")
 
-    # Search
     search_frame = ctk.CTkFrame(left_frame, fg_color="transparent")
     ctk.CTkLabel(search_frame, text="🔍 Hund suchen", font=section_font).pack(
         side="top", anchor="w", pady=(0, 2))
@@ -643,7 +579,6 @@ def main():
     btn_clear.pack(side="left", padx=(4, 0))
     search_frame.pack(side="top", pady=(0, 12), anchor="w")
 
-    # Actions
     ctk.CTkLabel(left_frame, text="AKTIONEN", font=caption_font, text_color=CAPTION_COLOR).pack(
         side="top", anchor="w", pady=(0, 2))
     btn_check = ctk.CTkButton(left_frame, text="🔍 Änderungen prüfen", width=SIDEBAR_W, height=40)
@@ -652,7 +587,6 @@ def main():
                              fg_color=DANGER_FG, hover_color=DANGER_HOVER)
     btn_sync.pack(side="top", pady=3, anchor="w")
 
-    # Views
     ctk.CTkLabel(left_frame, text="ANSICHTEN", font=caption_font, text_color=CAPTION_COLOR).pack(
         side="top", anchor="w", pady=(12, 2))
     category_var = ctk.StringVar(value=ALL_LABEL)
@@ -672,7 +606,6 @@ def main():
     btn_stats = ctk.CTkButton(left_frame, text="📊 Statistik", width=SIDEBAR_W)
     btn_stats.pack(side="top", pady=3, anchor="w")
 
-    # Links
     ctk.CTkLabel(left_frame, text="LINKS", font=caption_font, text_color=CAPTION_COLOR).pack(
         side="top", anchor="w", pady=(12, 2))
     btn_quoka = ctk.CTkButton(left_frame, text="Quoka", width=SIDEBAR_W,
@@ -684,15 +617,12 @@ def main():
                               command=lambda: webbrowser.open("https://tierschutzverein-kesha.de"))
     btn_kesha.pack(side="top", pady=3, anchor="w")
 
-    # Progress (hidden until a run starts); kept as the last top-flow item so
-    # showing/hiding it never reshuffles the buttons above it.
     progress_frame = ctk.CTkFrame(left_frame, fg_color="transparent")
     progress_label = ctk.CTkLabel(progress_frame, text="0%", font=CTkFont(size=11))
     progress_label.pack(side="top", anchor="w")
     progress_bar = ctk.CTkProgressBar(progress_frame, width=SIDEBAR_W, mode="determinate")
     progress_bar.pack(side="top", pady=(2, 0))
 
-    # Bottom of sidebar
     btn_exit = ctk.CTkButton(left_frame, text="❌ Beenden", width=SIDEBAR_W,
                              fg_color=("gray70", "gray30"), hover_color=("gray60", "gray40"))
     btn_exit.pack(side="bottom", pady=(8, 0), anchor="w")
@@ -702,10 +632,9 @@ def main():
     ctk.CTkLabel(left_frame, text=shortcuts_text, font=CTkFont(family="Arial", size=10),
                  justify="left", text_color=CAPTION_COLOR).pack(side="bottom", pady=(10, 4), anchor="w")
 
-    # --- Output area ------------------------------------------------------ #
     status_var = ctk.StringVar()
     status_bar = ctk.CTkLabel(root, textvariable=status_var, anchor="w", font=ui_font)
-    status_bar.pack(fill="x", side="bottom", ipady=2)  # packed before output (correct pack order)
+    status_bar.pack(fill="x", side="bottom", ipady=2)
 
     output_frame = ctk.CTkFrame(root, fg_color="transparent")
     output_frame.pack(padx=10, pady=10, fill="both", expand=True)
@@ -714,10 +643,6 @@ def main():
     output.configure(state="disabled")
     _configure_output_tags(output)
 
-    # --- State & orchestration ------------------------------------------- #
-    # processing = the scan/apply run is active; every control is locked.
-    # bg         = the dogwatch change check runs in the background; only the
-    #              two buttons that could collide with it are locked.
     state = {"processing": False, "bg": False, "view": None}
     all_controls = [btn_check, btn_sync, btn_new, btn_happy, btn_stayed, btn_changed,
                     btn_stats, btn_quoka, btn_kesha, category_menu, btn_clear,
@@ -760,7 +685,6 @@ def main():
             root.after(0, lambda: on_done(plans))
         threading.Thread(target=worker, daemon=True).start()
 
-    # --- Background change check (dogwatch) ------------------------------ #
     def on_change_progress(done, total):
         def update():
             _set_progress(progress_bar, progress_label, (done / total) if total else 1.0)
@@ -775,8 +699,12 @@ def main():
             set_status(status_var, f"Änderungsprüfung abgebrochen: {error}")
             return
         n = summary.n_changed
-        msg = (f"Änderungsprüfung fertig: {n} Hund(e) mit Änderungen – siehe „📝 Geänderte“."
-               if n else "Änderungsprüfung fertig: keine Änderungen an bestehenden Hunden.")
+        if summary.baselined:
+            msg = (f"Änderungsprüfung fertig: {summary.baselined} Hund(e) neu erfasst "
+                   f"(Ausgangswerte gespeichert).")
+        else:
+            msg = (f"Änderungsprüfung fertig: {n} Hund(e) mit Änderungen – siehe „📝 Geänderte“."
+                   if n else "Änderungsprüfung fertig: keine Änderungen an bestehenden Hunden.")
         if summary.errors:
             msg += f" · {len(summary.errors)} Seite(n) nicht prüfbar"
         if summary.warnings:
@@ -786,52 +714,48 @@ def main():
         if state["view"] is show_changed_dogs:
             refresh_view()
 
-    def start_change_pipeline(plans):
-        """Run dogwatch on a daemon thread; the GUI stays responsive."""
-        if state["bg"]:
+    def start_change_pipeline(plans=None):
+        if state["bg"] or state["processing"]:
             return
-        set_bg(True)
-        show_progress()
-        set_status(status_var, "Prüfe Beschreibung, Preis & Fotos bestehender Hunde …")
 
-        def worker():
-            try:
-                summary = run_dogwatch(plans, dogs_path=DOGS_PATH,
-                                       report_path=report_module.REPORT_PATH,
-                                       reist_bald=REIST_BALD, on_progress=on_change_progress)
-            except Exception as e:
-                msg = str(e)
-                root.after(0, lambda: finish_changes(None, msg))
-                return
-            root.after(0, lambda: finish_changes(summary))
+        def begin(plans_for_check):
+            set_bg(True)
+            show_progress()
+            set_status(status_var, "Prüfe Beschreibung, Preis & Fotos bestehender Hunde …")
 
-        threading.Thread(target=worker, daemon=True).start()
+            def worker():
+                try:
+                    summary = run_dogwatch(plans_for_check, dogs_path=DOGS_PATH,
+                                           report_path=report_module.REPORT_PATH,
+                                           reist_bald=REIST_BALD, on_progress=on_change_progress)
+                except Exception as e:
+                    msg = str(e)
+                    root.after(0, lambda: finish_changes(None, msg))
+                    return
+                root.after(0, lambda: finish_changes(summary))
 
-    # --- Scan / apply ------------------------------------------------------ #
+            threading.Thread(target=worker, daemon=True).start()
+
+        if plans is not None:
+            begin(plans)
+        else:
+            set_busy(True)
+            clear_output()
+            _append_output(output, "[Prüfe Änderungen … es werden keine Ordner geändert]\n")
+            show_progress()
+
+            def after(plans):
+                hide_progress()
+                set_busy(False)
+                if plans is None:
+                    set_status(status_var, "Abruf fehlgeschlagen.")
+                    return
+                begin(plans)
+
+            scan_async(after)
+
     def do_check():
-        if state["processing"] or state["bg"]:
-            return
-        set_busy(True)
-        clear_output()
-        _append_output(output, "[Prüfe Änderungen … es wird nichts geändert]\n")
-        show_progress()
-
-        def after(plans):
-            hide_progress()
-            set_busy(False)
-            if plans is None:
-                set_status(status_var, "Abruf fehlgeschlagen.")
-                return
-            _render_preview(output, plans)
-            _, n_new, n_del, n_block, n_err = summarize_plans(plans)
-            msg = f"Prüfung: +{n_new} neu, −{n_del} abgeholt"
-            if n_block:
-                msg += f", {n_block} gesperrt"
-            if n_err:
-                msg += f", {n_err} Fehler"
-            set_status(status_var, msg)
-
-        scan_async(after)
+        start_change_pipeline(None)
 
     def finish_apply(summary, plans):
         hide_progress()
@@ -851,9 +775,6 @@ def main():
             output.insert(ctk.END, "\n" + ("=" * 60) + "\n\n", "section")
         output.see(1.0)
         output.configure(state="disabled")
-        # Scan/apply is done and the UI is unlocked again -> start the change check.
-        if summary is not None:
-            start_change_pipeline(plans)
 
     def run_apply(plans):
         set_busy(True)
@@ -888,15 +809,12 @@ def main():
                 return
             lines, n_new, n_del, n_block, n_err = summarize_plans(plans)
             if n_new == 0 and n_del == 0 and n_block == 0:
-                # Nothing to create/delete: go straight to the change check.
                 set_busy(False)
                 _render_preview(output, plans)
                 set_status(status_var, "Keine neuen/abgeholten Hunde.")
-                start_change_pipeline(plans)
                 return
-            # Deletions require explicit confirmation; pure creations proceed directly.
             if n_del > 0:
-                set_busy(False)  # let the modal be interactive
+                set_busy(False)
                 if not confirm_apply(root, lines, n_new, n_del, n_block, n_err):
                     _render_preview(output, plans)
                     set_status(status_var, "Abgebrochen – nichts geändert.")
@@ -934,12 +852,8 @@ def main():
                 "Bitte warten",
                 "Ein Vorgang läuft noch. Bitte warten, bis er abgeschlossen ist.")
             return
-        # The background change check may still be running: it is a daemon
-        # thread and dogwatch only writes its own database and a report section
-        # (atomically), so closing is safe; it simply runs again next time.
         root.destroy()
 
-    # --- Wire up ---------------------------------------------------------- #
     btn_check.configure(command=do_check)
     btn_sync.configure(command=do_sync)
     btn_new.configure(command=lambda: run_view(show_new_dogs))
@@ -963,7 +877,7 @@ def main():
     root.bind("<Escape>", lambda e: (search_var.set(""), refresh_view()))
     root.bind("<Control-w>", lambda e: on_close())
 
-    set_status(status_var, "Bereit. „🔍 Änderungen prüfen“ zeigt gefahrlos, was neu ist.")
+    set_status(status_var, "Bereit. „🔍 Änderungen prüfen“ prüft Änderungen, ohne Ordner zu ändern.")
     search_entry.focus()
     root.mainloop()
 
