@@ -2,16 +2,20 @@
 
 All logic that is not Tk lives here so it can be tested without a display.
 Nothing in this module changes a dog folder: dogwatch only reads them, and the
-only things written are dogwatch's own state file and the GEÄNDERT section of a
-category report.
+only things written are dogwatch's own state file, its backups and the
+GEÄNDERT section of a category report.
 """
 import os
+import shutil
 from dataclasses import dataclass, field
+from datetime import datetime
 
 from dogwatch import DogRef, Store, run
 
 CHANGED_SECTION = "GEÄNDERT:"
 DB_NAME = "dogwatch.db"
+DB_BACKUP_PREFIX = DB_NAME + ".bak-"
+DB_BACKUPS_TO_KEEP = 5
 DEFAULT_WORKERS = 6
 
 
@@ -56,6 +60,32 @@ def reason_for(finding):
         "description": f"Beschreibung geändert ({d})",
         "photo_count": f"Fotozahl {d}",
     }.get(finding.kind, d or finding.kind)       # first_photo: detail is already a sentence
+
+
+def backup_db(report_path):
+    """Keep the last DB_BACKUPS_TO_KEEP versions of dogwatch.db.
+
+    Before a run, the current db (if it exists) is copied to
+    dogwatch.db.bak-YYYYMMDD-HHMMSS in the same folder; older backups beyond
+    the newest 5 are deleted. A missing/corrupt db is not a reason to abort.
+    """
+    db_path = os.path.join(report_path, DB_NAME)
+    if not os.path.isfile(db_path):
+        return
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    backup = os.path.join(report_path, DB_BACKUP_PREFIX + stamp)
+    try:
+        shutil.copy2(db_path, backup)
+    except OSError:
+        return
+    backups = sorted(
+        (f for f in os.listdir(report_path) if f.startswith(DB_BACKUP_PREFIX)),
+        reverse=True)
+    for old in backups[DB_BACKUPS_TO_KEEP:]:
+        try:
+            os.remove(os.path.join(report_path, old))
+        except OSError:
+            pass
 
 
 def write_changed_section(report_path, gender, entries):
@@ -119,6 +149,7 @@ def run_dogwatch(plans, *, dogs_path, report_path, reist_bald, on_progress=None,
     gender_of = {ref.key: gender for gender, ref in pairs}
 
     os.makedirs(report_path, exist_ok=True)
+    backup_db(report_path)
     store = Store(os.path.join(report_path, DB_NAME))
     try:
         result = run(refs, store, workers=workers, on_progress=on_progress, **run_kwargs)
