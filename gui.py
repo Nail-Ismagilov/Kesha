@@ -1,6 +1,6 @@
 import customtkinter as ctk
 from customtkinter import CTkFont, CTkTextbox
-from tkinter import messagebox
+from tkinter import Button, messagebox
 from source.doglist import Doglist
 from source.dogs import Dog
 from source.elements_from_url import get_pets_from_url, urls
@@ -79,7 +79,6 @@ def _configure_output_tags(output):
     common = dict(underline=True, lmargin1=18, lmargin2=18, spacing1=4, spacing3=4)
     output.tag_config("doglink", background=dl_bg, foreground=dl_fg, **common)
     output.tag_config("doglink_hover", background=hover_bg, foreground=dl_fg, **common)
-    output.tag_config("download_link", foreground=dl_fg, underline=True)
 
 
 # --------------------------------------------------------------------------- #
@@ -327,7 +326,7 @@ def show_category(output, status_var, section, title, emoji, tag, clickable,
     filtered to a single category and/or a search term."""
     _configure_output_tags(output)
     output.configure(state="normal")
-    output.delete(1.0, ctk.END)
+    output.clear_report()
 
     genders = dogsGender if gender_filter == "ALL" else [gender_filter]
     total = 0
@@ -438,6 +437,30 @@ def download_tasks(tasks, on_progress, mark_done=None):
     return errors
 
 
+class ReportTextbox(CTkTextbox):
+    """Keep native inline buttons attached to the scrolling Tk text area."""
+
+    def add_download_button(self, label, command, index="end"):
+        # CTkTextbox does not expose Tk's embedded-window API.
+        text = self._textbox
+        normal, hover = ("#175DA6", "#10477F") if not _is_dark() else ("#206BB3", "#16538F")
+        button = Button(text, text=label, command=command, font=("Segoe UI", 10, "bold"),
+                        bg=normal, fg="white", activebackground=hover, activeforeground="white",
+                        relief="raised", borderwidth=2, padx=13, pady=4, cursor="hand2",
+                        takefocus=True)
+        button.bind("<Enter>", lambda event: button.configure(bg=hover))
+        button.bind("<Leave>", lambda event: button.configure(bg=normal))
+        button.bind("<Return>", lambda event: button.invoke())
+        text.window_create(index, window=button, align="center", pady=5, padx=2)
+
+    def clear_report(self):
+        # Release Python callbacks before Tk deletes the embedded windows.
+        for button in self._textbox.winfo_children():
+            if isinstance(button, Button):
+                button.destroy()
+        self.delete("1.0", ctk.END)
+
+
 def show_changed_dogs(output, status_var, search_term="", gender_filter="ALL", *, redownload=None,
                       download_all=None, comparison=None):
     """Dogs dogwatch found changed (description / price / first photo / photo
@@ -445,7 +468,7 @@ def show_changed_dogs(output, status_var, search_term="", gender_filter="ALL", *
     is clickable."""
     _configure_output_tags(output)
     output.configure(state="normal")
-    output.delete(1.0, ctk.END)
+    output.clear_report()
 
     genders = dogsGender if gender_filter == "ALL" else [gender_filter]
     total = 0
@@ -500,17 +523,13 @@ def show_changed_dogs(output, status_var, search_term="", gender_filter="ALL", *
                 ]
                 if actions and redownload is not None and os.path.isdir(os.path.join(DOGS_PATH, gender, name)):
                     for index, (part, label) in enumerate(actions):
-                        output.insert(ctk.END, "    " if index else "      ")
-                        tag = f"download::{gender}::{name}::{part}"
-                        output.insert(ctk.END, label, ("download_link", tag))
+                        output.insert(ctk.END, " " if index else "      ")
+                        output.add_download_button(
+                            label, lambda g=gender, d=name, p=part: redownload(g, d, p))
                         if [name, part] in done:
                             output.insert(ctk.END, " ✔", "new")
                         else:
                             pending.append((gender, name, part))
-                        output.tag_bind(tag, "<Button-1>",
-                                        lambda event, g=gender, d=name, p=part: redownload(g, d, p))
-                        output.tag_bind(tag, "<Enter>", lambda event: output.configure(cursor="hand2"))
-                        output.tag_bind(tag, "<Leave>", lambda event: output.configure(cursor=""))
                     output.insert(ctk.END, "\n")
                 output.insert(ctk.END, "\n")
         else:
@@ -518,12 +537,9 @@ def show_changed_dogs(output, status_var, search_term="", gender_filter="ALL", *
         output.insert(ctk.END, "\n")
 
     if pending and download_all:
-        output.insert("1.0", "\n\n")
-        output.insert("1.0", f"Alle Änderungen herunterladen ({len(pending)} offen)",
-                      ("download_link", "download_all"))
-        output.tag_bind("download_all", "<Button-1>", lambda event: download_all(pending))
-        output.tag_bind("download_all", "<Enter>", lambda event: output.configure(cursor="hand2"))
-        output.tag_bind("download_all", "<Leave>", lambda event: output.configure(cursor=""))
+        output.insert("1.0", "\n")
+        output.add_download_button(f"Alle Änderungen herunterladen ({len(pending)} offen)",
+                                   lambda: download_all(pending), index="1.0")
 
     if not have_report:
         output.insert(ctk.END,
@@ -546,7 +562,7 @@ def _render_preview(output, plans):
     """Read-only preview of what a run WOULD change (nothing is written)."""
     _configure_output_tags(output)
     output.configure(state="normal")
-    output.delete(1.0, ctk.END)
+    output.clear_report()
     output.insert(ctk.END, "Änderungsvorschau – es wurde nichts geändert\n\n", "header")
     for p in plans:
         d = gender_display(p.gender)
@@ -823,7 +839,7 @@ def main():
     report_btn.pack(side="left")
     choices = {}
     comparison = None
-    output = CTkTextbox(output_frame, font=mono_font, wrap="word")
+    output = ReportTextbox(output_frame, font=mono_font, wrap="word")
     output.pack(fill="both", expand=True)
     output.configure(state="disabled")
     _configure_output_tags(output)
@@ -856,7 +872,7 @@ def main():
     def clear_output():
         history_bar.pack_forget()
         output.configure(state="normal")
-        output.delete(1.0, ctk.END)
+        output.clear_report()
         output.configure(state="disabled")
 
     def log(msg):
@@ -955,7 +971,7 @@ def main():
         hide_progress()
         set_busy(False)
         output.configure(state="normal")
-        output.delete(1.0, ctk.END)
+        output.clear_report()
         _configure_output_tags(output)
         if summary is not None:
             output.insert(ctk.END, "Zusammenfassung\n", "header")
