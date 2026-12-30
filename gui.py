@@ -7,7 +7,7 @@ from source.elements_from_url import get_pets_from_url, urls
 from source.manage_folder import create_new_dogs, delete_dog
 from source.report import create_report
 from source.dogs_from_url import REIST_BALD
-from source.dogwatch_adapter import run_dogwatch, parse_changed_entries, group_change_reasons
+from source.dogwatch_adapter import run_dogwatch, parse_changed_entries, group_change_reasons, text_run_choices
 from source.global_defines import DOGS_PATH, gender_display
 import source.report as report_module
 import json
@@ -413,7 +413,9 @@ def mark_download_done(gender, name, part):
         temp.replace(path)
 
 
-def download_tasks(tasks, on_progress):
+def download_tasks(tasks, on_progress, mark_done=None):
+    if mark_done is None:
+        mark_done = mark_download_done
     listings = {}
     errors = []
     for index, (gender, name, part) in enumerate(tasks, 1):
@@ -430,14 +432,14 @@ def download_tasks(tasks, on_progress):
             errors.append(f"{name} ({label}): {error}")
             continue
         try:
-            mark_download_done(gender, name, part)
+            mark_done(gender, name, part)
         except OSError as error:
             errors.append(f"{name} ({label}): geladen, Häkchen nicht gespeichert: {error}")
     return errors
 
 
 def show_changed_dogs(output, status_var, search_term="", gender_filter="ALL", *, redownload=None,
-                      download_all=None):
+                      download_all=None, comparison=None):
     """Dogs dogwatch found changed (description / price / first photo / photo
     count), each with its reasons. The dog is still in the shelter, so the name
     is clickable."""
@@ -450,16 +452,29 @@ def show_changed_dogs(output, status_var, search_term="", gender_filter="ALL", *
     shown = 0
     have_report = False
     pending = []
+    if comparison:
+        label, summary, completed = comparison
+        have_report = True
+        output.insert(ctk.END, f"Online-Texte im Vergleich mit {label}\n", "header")
+        output.insert(ctk.END, f"{summary.checked} geprüft · {len(summary.warnings)} ohne Textstand"
+                      f" · {len(summary.errors)} Fehler\n\n", "stats")
+        for error in summary.errors:
+            output.insert(ctk.END, f"{error}\n", "gone")
     for gender in genders:
-        report_str = get_report_string(gender)
-        if not report_str.startswith("Kein Report"):
-            have_report = True
-        timestamp = get_report_timestamp(report_str)
-        entries = parse_changed_entries(report_str)
-        try:
-            done = download_progress(gender)[1]["done"] if entries else []
-        except OSError:
-            done = []
+        if comparison:
+            timestamp = None
+            entries = [(name, "; ".join(reasons)) for name, reasons in summary.changed.get(gender, {}).items()]
+            done = [[name, part] for g, name, part in completed if g == gender]
+        else:
+            report_str = get_report_string(gender)
+            if not report_str.startswith("Kein Report"):
+                have_report = True
+            timestamp = get_report_timestamp(report_str)
+            entries = parse_changed_entries(report_str)
+            try:
+                done = download_progress(gender)[1]["done"] if entries else []
+            except OSError:
+                done = []
         output.insert(ctk.END, f"Geänderte Hunde – {gender_display(gender)}\n", "header")
         if timestamp:
             output.insert(ctk.END, f"Stand: {timestamp}\n", "timestamp")
@@ -799,6 +814,15 @@ def main():
 
     output_frame = ctk.CTkFrame(root, fg_color="transparent")
     output_frame.pack(padx=10, pady=10, fill="both", expand=True)
+    history_bar = ctk.CTkFrame(output_frame, fg_color="transparent")
+    history_menu = ctk.CTkOptionMenu(history_bar, width=260, dynamic_resizing=False)
+    history_menu.pack(side="left")
+    compare_btn = ctk.CTkButton(history_bar, text="Texte online vergleichen", width=165)
+    compare_btn.pack(side="left", padx=6)
+    report_btn = ctk.CTkButton(history_bar, text="Zum Bericht", width=105)
+    report_btn.pack(side="left")
+    choices = {}
+    comparison = None
     output = CTkTextbox(output_frame, font=mono_font, wrap="word")
     output.pack(fill="both", expand=True)
     output.configure(state="disabled")
@@ -811,8 +835,8 @@ def main():
     state = {"processing": False, "bg": False, "view": None}
     all_controls = [btn_check, btn_sync, btn_new, btn_happy, btn_stayed, btn_changed,
                     btn_stats, btn_quoka, btn_kesha, category_menu, btn_clear,
-                    btn_exit, search_entry]
-    bg_locked_controls = [btn_check, btn_sync]
+                    btn_exit, search_entry, history_menu, compare_btn, report_btn]
+    bg_locked_controls = [btn_check, btn_sync, compare_btn, history_menu]
 
     def set_busy(busy):
         state["processing"] = busy
@@ -830,6 +854,7 @@ def main():
         progress_frame.pack_forget()
 
     def clear_output():
+        history_bar.pack_forget()
         output.configure(state="normal")
         output.delete(1.0, ctk.END)
         output.configure(state="disabled")
@@ -859,6 +884,9 @@ def main():
         root.after(0, update)
 
     def finish_changes(summary, error=None):
+        nonlocal comparison
+        comparison = None
+        load_choices()
         hide_progress()
         set_bg(False)
         if error:
@@ -1042,8 +1070,66 @@ def main():
                 messagebox.showerror("Probleme beim Herunterladen", details, parent=root)
 
         def worker():
-            errors = download_tasks(tasks, progress)
+            mark = mark_download_done
+            if comparison:
+                mark = lambda g, name, part: comparison[2].add((g, name, part))
+            errors = download_tasks(tasks, progress, mark)
             root.after(0, finish, errors)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def load_choices():
+        nonlocal choices
+        try:
+            choices = text_run_choices(report_module.REPORT_PATH)
+        except Exception as exc:
+            choices = {}
+            set_status(status_var, f"Textstände nicht lesbar: {exc}")
+        values = list(choices) or ["Noch kein Textstand"]
+        history_menu.configure(values=values)
+        history_menu.set(values[0])
+
+    def show_report():
+        nonlocal comparison
+        comparison = None
+        run_view(show_changed_dogs)
+
+    def compare_online():
+        if state["processing"] or state["bg"]:
+            return
+        label = history_menu.get()
+        if label not in choices:
+            set_status(status_var, "Für den ersten Textstand bitte „Wooff!“ ausführen.")
+            return
+        ident = choices[label]
+        set_busy(True)
+        show_progress()
+        set_status(status_var, "Lade aktuelle Hundelisten für den Textvergleich …")
+
+        def finish(summary, error):
+            nonlocal comparison
+            hide_progress()
+            set_busy(False)
+            if error:
+                set_status(status_var, f"Textvergleich fehlgeschlagen: {error}")
+                return
+            comparison = (label, summary, set())
+            run_view(show_changed_dogs)
+
+        def progress(done, total):
+            set_fraction(done / total)
+            root.after(0, set_status, status_var, f"Vergleiche Online-Texte … {done}/{total}")
+
+        def worker():
+            try:
+                plans = scan_all(lambda msg: None, set_fraction)
+                summary = run_dogwatch(plans, dogs_path=DOGS_PATH, report_path=report_module.REPORT_PATH,
+                                       reist_bald=REIST_BALD, on_progress=progress, text_run=ident)
+                summary.errors.extend(f"{p.gender}: {p.error}" for p in plans if p.error)
+            except Exception as exc:
+                root.after(0, finish, None, str(exc))
+            else:
+                root.after(0, finish, summary, None)
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -1051,7 +1137,12 @@ def main():
         if state["processing"]:
             return
         state["view"] = fn
-        kwargs = {"redownload": redownload, "download_all": download_all} if fn is show_changed_dogs else {}
+        kwargs = {}
+        if fn is show_changed_dogs:
+            history_bar.pack(before=output, fill="x", pady=(0, 8))
+            kwargs = dict(redownload=redownload, download_all=download_all, comparison=comparison)
+        else:
+            history_bar.pack_forget()
         fn(output, status_var, search_var.get(), current_filter(), **kwargs)
 
     def refresh_view():
@@ -1079,6 +1170,9 @@ def main():
         root.destroy()
 
     # --- Wire up ---------------------------------------------------------- #
+    load_choices()
+    compare_btn.configure(command=compare_online)
+    report_btn.configure(command=show_report)
     btn_check.configure(command=do_check)
     btn_sync.configure(command=do_sync)
     btn_new.configure(command=lambda: run_view(show_new_dogs))

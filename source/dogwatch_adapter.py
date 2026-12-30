@@ -9,6 +9,7 @@ import os
 from dataclasses import dataclass, field
 
 from dogwatch import DogRef, Store, run
+from dogwatch.checks.description import compare_description, text_hash
 
 CHANGED_SECTION = "GEÄNDERT:"
 DB_NAME = "dogwatch.db"
@@ -123,8 +124,20 @@ def group_change_reasons(reasons_text):
     return {label: details for label, details in groups.items() if details}
 
 
+def text_run_choices(report_path):
+    path = os.path.join(report_path, DB_NAME)
+    if not os.path.isfile(path):
+        return {}
+    store = Store(path)
+    try:
+        return {f"{stamp.replace('T', ' ')} · #{ident}" + (" (Altbestand)" if legacy else ""): ident
+                for ident, stamp, legacy in store.text_runs()}
+    finally:
+        store.close()
+
+
 def run_dogwatch(plans, *, dogs_path, report_path, reist_bald, on_progress=None,
-                 workers=DEFAULT_WORKERS, **run_kwargs):
+                 workers=DEFAULT_WORKERS, text_run=None, **run_kwargs):
     """Check all online dogs, write the GEÄNDERT section of every healthy
     category and return a Summary. Blocking - call it from a worker thread.
 
@@ -136,7 +149,20 @@ def run_dogwatch(plans, *, dogs_path, report_path, reist_bald, on_progress=None,
 
     os.makedirs(report_path, exist_ok=True)
     store = Store(os.path.join(report_path, DB_NAME))
+    missing = []
     try:
+        if text_run is not None:
+            snapshot = store.text_snapshot(text_run)
+            if not snapshot:
+                raise ValueError("Dieser Textstand ist nicht mehr verfügbar.")
+            missing = [ref.key for ref in refs if ref.key not in snapshot]
+            refs = [ref for ref in refs if ref.key in snapshot]
+
+            def compare(dog, page, ctx):
+                return compare_description(dog, snapshot[dog.key], text_hash(page.description),
+                                           page.description)
+
+            run_kwargs.update(checks=(compare,), use_cache=False)
         result = run(refs, store, workers=workers, on_progress=on_progress, **run_kwargs)
     finally:
         store.close()
@@ -144,13 +170,15 @@ def run_dogwatch(plans, *, dogs_path, report_path, reist_bald, on_progress=None,
     changed = {p.gender: {} for p in plans if not p.error and p.doglist is not None}
     for f in result.findings:
         changed[gender_of[f.dog.key]].setdefault(f.dog.name, []).append(reason_for(f))
-    for gender, entries in changed.items():
-        write_changed_section(report_path, gender, entries)
+    if text_run is None:
+        for gender, entries in changed.items():
+            write_changed_section(report_path, gender, entries)
 
     return Summary(
         changed=changed,
         n_changed=sum(len(v) for v in changed.values()),
         checked=result.checked, baselined=result.baselined, cached=result.cached,
-        warnings=[f"{f.dog.key}: {f.detail}" for f in result.warnings],
+        warnings=[f"{f.dog.key}: {f.detail}" for f in result.warnings]
+                 + [f"{key}: kein Textstand" for key in missing],
         errors=[f"{f.dog.key}: {f.detail}" for f in result.errors],
         seconds=result.seconds)

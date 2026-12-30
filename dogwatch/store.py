@@ -20,6 +20,19 @@ CREATE TABLE IF NOT EXISTS pages (
     photo_urls    TEXT NOT NULL,
     fetched_at    TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS text_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    checked_at TEXT NOT NULL,
+    imported INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS text_history (
+    run_id INTEGER NOT NULL,
+    dog_key TEXT NOT NULL,
+    hash TEXT NOT NULL,
+    text TEXT NOT NULL,
+    checked_at TEXT NOT NULL,
+    PRIMARY KEY (run_id, dog_key)
+);
 """
 
 
@@ -35,7 +48,36 @@ class Store:
             if path != ":memory:":
                 self._conn.execute("PRAGMA journal_mode=WAL")
             self._conn.executescript(SCHEMA)
-            self._conn.commit()
+            # Old databases have one latest value per dog, possibly from different days.
+            with self._conn as db:
+                imported = db.execute(
+                    "INSERT INTO text_runs(checked_at, imported) SELECT MAX(checked_at), 1 "
+                    "FROM descriptions HAVING COUNT(*) > 0 AND NOT EXISTS (SELECT 1 FROM text_runs)")
+                if imported.rowcount:
+                    db.execute("INSERT INTO text_history SELECT ?, dog_key, hash, text, checked_at "
+                               "FROM descriptions", (imported.lastrowid,))
+
+    def save_text_run(self, keys):
+        if not keys:
+            return
+        with self._lock, self._conn as db:
+            run_id = db.execute("INSERT INTO text_runs(checked_at) VALUES (?)", (_now(),)).lastrowid
+            db.executemany(
+                "INSERT OR IGNORE INTO text_history SELECT ?, dog_key, hash, text, checked_at "
+                "FROM descriptions WHERE dog_key=?", ((run_id, key) for key in keys))
+            db.execute("DELETE FROM text_runs WHERE id NOT IN "
+                       "(SELECT id FROM text_runs ORDER BY id DESC LIMIT 3)")
+            db.execute("DELETE FROM text_history WHERE run_id NOT IN (SELECT id FROM text_runs)")
+
+    def text_runs(self):
+        with self._lock:
+            return self._conn.execute(
+                "SELECT id, checked_at, imported FROM text_runs ORDER BY id DESC").fetchall()
+
+    def text_snapshot(self, run_id):
+        with self._lock:
+            return {key: (digest, text) for key, digest, text in self._conn.execute(
+                "SELECT dog_key, hash, text FROM text_history WHERE run_id=?", (run_id,))}
 
     # --- description baseline -------------------------------------------- #
     def get_description(self, key):
