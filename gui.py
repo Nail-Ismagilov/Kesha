@@ -2,12 +2,16 @@ import customtkinter as ctk
 from customtkinter import CTkFont, CTkTextbox
 from tkinter import messagebox
 from source.doglist import Doglist
+from source.dogs import Dog
+from source.elements_from_url import get_pets_from_url, urls
 from source.manage_folder import create_new_dogs, delete_dog
 from source.report import create_report
 from source.dogs_from_url import REIST_BALD
-from source.dogwatch_adapter import run_dogwatch, parse_changed_entries
+from source.dogwatch_adapter import run_dogwatch, parse_changed_entries, group_change_reasons
 from source.global_defines import DOGS_PATH, gender_display
 import source.report as report_module
+import json
+from pathlib import Path
 import os
 import sys
 import subprocess
@@ -75,6 +79,7 @@ def _configure_output_tags(output):
     common = dict(underline=True, lmargin1=18, lmargin2=18, spacing1=4, spacing3=4)
     output.tag_config("doglink", background=dl_bg, foreground=dl_fg, **common)
     output.tag_config("doglink_hover", background=hover_bg, foreground=dl_fg, **common)
+    output.tag_config("download_link", foreground=dl_fg, underline=True)
 
 
 # --------------------------------------------------------------------------- #
@@ -386,7 +391,53 @@ def show_stayed_dogs(output, status_var, search_term="", gender_filter="ALL"):
                   search_term, gender_filter)
 
 
-def show_changed_dogs(output, status_var, search_term="", gender_filter="ALL"):
+def download_progress(gender):
+    folder = Path(report_module.REPORT_PATH)
+    path = folder / f"{gender}_downloads.json"
+    version = (folder / f"{gender}_report.txt").stat().st_mtime_ns
+    try:
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(saved, dict) and saved.get("version") == version and isinstance(saved.get("done"), list):
+            return path, saved
+    except (OSError, ValueError):
+        pass
+    return path, {"version": version, "done": []}
+
+
+def mark_download_done(gender, name, part):
+    path, progress = download_progress(gender)
+    if [name, part] not in progress["done"]:
+        progress["done"].append([name, part])
+        temp = path.with_suffix(".json.tmp")
+        temp.write_text(json.dumps(progress), encoding="utf-8")
+        temp.replace(path)
+
+
+def download_tasks(tasks, on_progress):
+    listings = {}
+    errors = []
+    for index, (gender, name, part) in enumerate(tasks, 1):
+        label = "Text" if part == "text" else "Fotos"
+        on_progress(index, name, label)
+        try:
+            if gender not in listings:
+                listings[gender] = {pet["name"]: pet for pet in get_pets_from_url(urls[gender])}
+            pet = listings[gender].get(name)
+            if pet is None:
+                raise ValueError("In der Online-Kategorie nicht gefunden.")
+            Dog(pet, gender).redownload(part)
+        except Exception as error:
+            errors.append(f"{name} ({label}): {error}")
+            continue
+        try:
+            mark_download_done(gender, name, part)
+        except OSError as error:
+            errors.append(f"{name} ({label}): geladen, Häkchen nicht gespeichert: {error}")
+    return errors
+
+
+def show_changed_dogs(output, status_var, search_term="", gender_filter="ALL", *, redownload=None,
+                      download_all=None):
     """Dogs dogwatch found changed (description / price / first photo / photo
     count), each with its reasons. The dog is still in the shelter, so the name
     is clickable."""
@@ -398,12 +449,17 @@ def show_changed_dogs(output, status_var, search_term="", gender_filter="ALL"):
     total = 0
     shown = 0
     have_report = False
+    pending = []
     for gender in genders:
         report_str = get_report_string(gender)
         if not report_str.startswith("Kein Report"):
             have_report = True
         timestamp = get_report_timestamp(report_str)
         entries = parse_changed_entries(report_str)
+        try:
+            done = download_progress(gender)[1]["done"] if entries else []
+        except OSError:
+            done = []
         output.insert(ctk.END, f"Geänderte Hunde – {gender_display(gender)}\n", "header")
         if timestamp:
             output.insert(ctk.END, f"Stand: {timestamp}\n", "timestamp")
@@ -414,11 +470,45 @@ def show_changed_dogs(output, status_var, search_term="", gender_filter="ALL"):
         if to_show:
             for name, reason in to_show:
                 insert_dog_link(output, "📝", gender, name)
-                if reason:
-                    output.insert(ctk.END, f"      → {reason}\n", "stayed")
+                groups = group_change_reasons(reason)
+                for label, details in groups.items():
+                    output.insert(ctk.END, f"      {label}: {'; '.join(details)}\n", "stayed")
+                if not groups:
+                    output.insert(ctk.END, "      Details zur Änderung fehlen im Report.\n", "none")
+                actions = [
+                    (part, label)
+                    for category, part, label in (
+                        ("Text", "text", "Text neu laden"),
+                        ("Foto", "photos", "Fotos neu laden"),
+                    )
+                    if category in groups
+                ]
+                if actions and redownload is not None and os.path.isdir(os.path.join(DOGS_PATH, gender, name)):
+                    for index, (part, label) in enumerate(actions):
+                        output.insert(ctk.END, "    " if index else "      ")
+                        tag = f"download::{gender}::{name}::{part}"
+                        output.insert(ctk.END, label, ("download_link", tag))
+                        if [name, part] in done:
+                            output.insert(ctk.END, " ✔", "new")
+                        else:
+                            pending.append((gender, name, part))
+                        output.tag_bind(tag, "<Button-1>",
+                                        lambda event, g=gender, d=name, p=part: redownload(g, d, p))
+                        output.tag_bind(tag, "<Enter>", lambda event: output.configure(cursor="hand2"))
+                        output.tag_bind(tag, "<Leave>", lambda event: output.configure(cursor=""))
+                    output.insert(ctk.END, "\n")
+                output.insert(ctk.END, "\n")
         else:
             output.insert(ctk.END, "  (keine Treffer)\n" if entries else "  (keine)\n", "none")
         output.insert(ctk.END, "\n")
+
+    if pending and download_all:
+        output.insert("1.0", "\n\n")
+        output.insert("1.0", f"Alle Änderungen herunterladen ({len(pending)} offen)",
+                      ("download_link", "download_all"))
+        output.tag_bind("download_all", "<Button-1>", lambda event: download_all(pending))
+        output.tag_bind("download_all", "<Enter>", lambda event: output.configure(cursor="hand2"))
+        output.tag_bind("download_all", "<Leave>", lambda event: output.configure(cursor=""))
 
     if not have_report:
         output.insert(ctk.END,
@@ -909,16 +999,65 @@ def main():
         v = category_var.get()
         return "ALL" if v == ALL_LABEL else DISPLAY_TO_GENDER.get(v, "ALL")
 
+    def redownload(gender, name, part):
+        label = "Text" if part == "text" else "Fotos"
+        start_downloads([(gender, name, part)], f"{label} neu laden",
+                        f"Vorhandene Dateien ({label}) für „{name}“ durch den aktuellen Download ersetzen?")
+
+    def download_all(tasks):
+        dogs = len({(gender, name) for gender, name, _ in tasks})
+        texts = sum(part == "text" for _, _, part in tasks)
+        start_downloads(tasks, "Alle Änderungen herunterladen",
+                        f"Offene Downloads in der aktuellen Auswahl für {dogs} Hund(e) starten?\n\n"
+                        f"Texte: {texts}\nFotogalerien: {len(tasks) - texts}\n\n"
+                        "Die jeweiligen lokalen Dateien werden ersetzt. Bereits abgehakte "
+                        "Downloads werden übersprungen.")
+
+    def start_downloads(tasks, title, prompt):
+        if state["processing"] or state["bg"]:
+            set_status(status_var, "Bitte warten, bis der laufende Vorgang abgeschlossen ist.")
+            return
+        if not messagebox.askyesno(title, prompt, parent=root):
+            return
+        set_busy(True)
+        show_progress()
+
+        def progress(index, name, label):
+            set_fraction((index - 1) / len(tasks))
+            root.after(0, set_status, status_var, f"{index}/{len(tasks)} · Lade {label} für „{name}“ …")
+
+        def finish(errors):
+            hide_progress()
+            set_busy(False)
+            if state["view"] is show_changed_dogs:
+                position = output.yview()[0]
+                refresh_view()
+                output.yview_moveto(position)
+            count = len(tasks) - len(errors)
+            set_status(status_var, f"{count} von {len(tasks)} Downloads abgeschlossen und abgehakt.")
+            if errors:
+                details = "\n".join(errors[:10])
+                if len(errors) > 10:
+                    details += f"\n… und {len(errors) - 10} weitere."
+                messagebox.showerror("Probleme beim Herunterladen", details, parent=root)
+
+        def worker():
+            errors = download_tasks(tasks, progress)
+            root.after(0, finish, errors)
+
+        threading.Thread(target=worker, daemon=True).start()
+
     def run_view(fn):
         if state["processing"]:
             return
         state["view"] = fn
-        fn(output, status_var, search_var.get(), current_filter())
+        kwargs = {"redownload": redownload, "download_all": download_all} if fn is show_changed_dogs else {}
+        fn(output, status_var, search_var.get(), current_filter(), **kwargs)
 
     def refresh_view():
         if state["processing"] or state["view"] is None:
             return
-        state["view"](output, status_var, search_var.get(), current_filter())
+        run_view(state["view"])
 
     def on_search_enter():
         run_view(state["view"] or show_new_dogs)

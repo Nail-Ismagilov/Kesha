@@ -20,14 +20,16 @@ urls = {'Hündinen' : 'https://tierschutzverein-kesha.de/vermittlung/huendinnen/
        'Welpen_und_Junghunde' : 'https://tierschutzverein-kesha.de/welpen-junghunde-jungs/',
        'Pflegestelle' : 'https://tierschutzverein-kesha.de/vermittlung/hunde-in-pflegestellen-deutschland/'}
 
-def fetch_soup(url, parse_only=None):
+def fetch_soup(url, parse_only=None, *, check_status=False):
     """GET a page (shared session + timeout) and parse it.
 
     Passing a SoupStrainer as parse_only builds only the needed subtree, which
     keeps the in-memory DOM small under a tight memory budget.
     """
-    html_text = SESSION.get(url, timeout=DEFAULT_TIMEOUT).text
-    return BeautifulSoup(html_text, 'html.parser', parse_only=parse_only)
+    response = SESSION.get(url, timeout=DEFAULT_TIMEOUT)
+    if check_status:
+        response.raise_for_status()
+    return BeautifulSoup(response.text, 'html.parser', parse_only=parse_only)
 
 def get_pets_from_url(url):
     # Parse only the #page-content subtree, not the whole document (header,

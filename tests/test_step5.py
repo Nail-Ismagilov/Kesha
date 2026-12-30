@@ -7,6 +7,28 @@ from dogwatch import DogRef, Finding
 from source.dogwatch_adapter import (CHANGED_SECTION, DB_NAME, build_dog_refs,
                                      parse_changed_entries, reason_for, run_dogwatch,
                                      write_changed_section)
+from source.dogwatch_adapter import group_change_reasons
+
+
+class ChangeReasonDisplayTests(unittest.TestCase):
+    def test_groups_text_photo_and_other_reasons(self):
+        groups = group_change_reasons(
+            "Beschreibung geändert (+1 / -0 Zeilen); 1. Foto geändert; "
+            "Fotozahl 2 online / 1 lokal; Schutzgebühr 490 → 590 EUR")
+        self.assertEqual(groups["Text"], ["Beschreibung geändert (+1 / -0 Zeilen)"])
+        self.assertEqual(groups["Foto"], ["1. Foto geändert", "Fotozahl 2 online / 1 lokal"])
+        self.assertEqual(groups["Weitere Änderungen"], ["Schutzgebühr 490 → 590 EUR"])
+
+    def test_empty_and_unknown_reasons(self):
+        self.assertEqual(group_change_reasons(""), {})
+        self.assertEqual(group_change_reasons("Unbekannter Grund"),
+                         {"Weitere Änderungen": ["Unbekannter Grund"]})
+
+    def test_only_reported_groups_are_returned(self):
+        self.assertEqual(group_change_reasons("Beschreibung geändert (+1 / -0 Zeilen)"),
+                         {"Text": ["Beschreibung geändert (+1 / -0 Zeilen)"]})
+        self.assertEqual(group_change_reasons("1. Foto fehlt lokal"),
+                         {"Foto": ["1. Foto fehlt lokal"]})
 
 REIST_BALD = {"reist bald"}
 

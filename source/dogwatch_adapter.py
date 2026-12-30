@@ -107,6 +107,22 @@ def parse_changed_entries(report_text):
     return entries
 
 
+def group_change_reasons(reasons_text):
+    """Return only groups with findings, in display order, from a saved report."""
+    groups = {"Text": [], "Foto": [], "Weitere Änderungen": []}
+    for reason in reasons_text.split("; "):
+        reason = reason.strip()
+        if not reason:
+            continue
+        if reason.startswith("Beschreibung geändert"):
+            groups["Text"].append(reason)
+        elif reason.startswith(("1. Foto", "Fotozahl")):
+            groups["Foto"].append(reason)
+        else:
+            groups["Weitere Änderungen"].append(reason)
+    return {label: details for label, details in groups.items() if details}
+
+
 def run_dogwatch(plans, *, dogs_path, report_path, reist_bald, on_progress=None,
                  workers=DEFAULT_WORKERS, **run_kwargs):
     """Check all online dogs, write the GEÄNDERT section of every healthy

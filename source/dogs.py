@@ -2,9 +2,11 @@
 import os
 from source.elements_from_url import *
 import re
-import pathlib
 import shutil
 import random
+from tempfile import TemporaryDirectory, mkdtemp
+from pathlib import Path
+from urllib.parse import urljoin
 from source.global_defines import DOGS_PATH, MAKET_PATH
 
 # Streaming write buffer for image downloads. Larger = fewer write iterations
@@ -142,13 +144,15 @@ class Dog:
         ending = random.choice(endings[sex])
         return f"{adj} {name} {ending}\n"
 
-    def set_description(self, soup):
+    def set_description(self, soup, destination=None):
         description = self.get_description(soup)  # parse once, reuse below
+        if destination is not None and not description.strip():
+            raise ValueError("Die Online-Beschreibung ist leer.")
         title = self.get_title(description)       # title already ends in \n
         text_arr = [title, description.split('wird nach positiver Vorkontrolle ')[0]]
-        self.compose_text(text_arr)
+        self.compose_text(text_arr, destination)
 
-    def compose_text(self, text_arr):
+    def compose_text(self, text_arr, destination=None):
         # \bName\b matches the standalone placeholder only, not "Namen" etc.
         # clean_string() strips odd casing/punctuation from scraped/local names
         # before it lands in the generated description text.
@@ -157,11 +161,12 @@ class Dog:
             for word in file:
                 word = re.sub(r"\bName\b", clean_name, word)
                 text_arr.append(word)
-        with open(os.path.join(self.get_path(), f"{self.name}.txt"), "w+", encoding="utf-8") as composed_text:
+        folder = self.get_path() if destination is None else destination
+        with open(os.path.join(folder, f"{self.name}.txt"), "w+", encoding="utf-8") as composed_text:
             for line in text_arr:
                 composed_text.write(line)
 
-    def get_and_save_images(self, soup):
+    def get_and_save_images(self, soup, destination=None):
         """Download the detail-page gallery. Returns the number of images found
         (0 when the gallery is missing) so the caller can warn about photo-less
         folders instead of the failure vanishing into stdout."""
@@ -171,10 +176,10 @@ class Dog:
         counter = 0
         for line in table.findAll('div',attrs={'class':'img-box-shadow'}):
             counter += 1
-            self.save_image(line.a['href'], counter)
+            self.save_image(urljoin(self.url, line.a['href']), counter, destination)
         return counter
 
-    def save_image(self, image_url, counter):
+    def save_image(self, image_url, counter, destination=None):
         try:
             # Stream to disk so a large JPEG never fully resides in RAM
             # (peak stays at IMAGE_CHUNK_SIZE, not the whole file).
@@ -183,13 +188,63 @@ class Dog:
                 ctype = resp.headers.get('Content-Type', '')
                 if not ctype.startswith('image/'):
                     # Don't persist a 404/redirect HTML body as a fake .jpg.
-                    print(f"[WARN] Skipping non-image response for {self.name}{counter} ({ctype})")
-                    return
-                with open(os.path.join(self.get_path(), f"{self.name}{counter}.jpg"), 'wb') as handler:
+                    raise ValueError(f"Foto {counter}: ungültiger Inhalt ({ctype}).")
+                folder = self.get_path() if destination is None else destination
+                with open(os.path.join(folder, f"{self.name}{counter}.jpg"), 'wb') as handler:
                     for chunk in resp.iter_content(IMAGE_CHUNK_SIZE):
                         handler.write(chunk)
+                    if handler.tell() == 0:
+                        raise ValueError(f"Foto {counter}: Download ist leer.")
         except Exception as e:
+            if destination is not None:
+                raise
             print(f"Error saving image {counter} for {self.name}: {e}")
+
+    def redownload(self, part):
+        """Fetch one part of an existing listing before replacing its local files."""
+        if part not in ("text", "photos"):
+            raise ValueError(f"Unbekannter Download: {part}")
+        folder = Path(self.get_path())
+        if not folder.is_dir():
+            raise FileNotFoundError(f"Hundeordner fehlt: {folder}")
+
+        soup = fetch_soup(self.url, check_status=True)
+        try:
+            with TemporaryDirectory(prefix=".download-", dir=folder) as download:
+                if part == "text":
+                    self.set_description(soup, download)
+                    filename = f"{self.name}.txt"
+                    os.replace(Path(download) / filename, folder / filename)
+                else:
+                    if not self.get_and_save_images(soup, download):
+                        raise ValueError("Keine Fotos in der Online-Galerie gefunden.")
+                    self._replace_photos(folder, Path(download))
+        finally:
+            soup.decompose()
+
+    def _replace_photos(self, folder, download):
+        pattern = re.compile(rf"{re.escape(self.name)}\d+\.(?:jpe?g|png|webp|gif)", re.IGNORECASE)
+        originals = [file for file in folder.iterdir() if file.is_file() and pattern.fullmatch(file.name)]
+        backup = Path(mkdtemp(prefix=".foto-sicherung-", dir=folder))
+        installed = []
+        try:
+            for file in originals:
+                file.replace(backup / file.name)
+            for file in download.iterdir():
+                target = folder / file.name
+                file.replace(target)
+                installed.append(target)
+        except OSError:
+            try:
+                for file in installed:
+                    file.unlink()
+                for file in backup.iterdir():
+                    file.replace(folder / file.name)
+            except OSError as error:
+                raise OSError(f"Fotos konnten nicht wiederhergestellt werden. Sicherung: {backup}") from error
+            backup.rmdir()
+            raise
+        shutil.rmtree(backup)
 
     def create_folder(self, path):
         from source.manage_folder import ensure_folder_exists
