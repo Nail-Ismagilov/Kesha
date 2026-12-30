@@ -30,14 +30,22 @@ class DownloadProgressTests(TestCase):
             def checked():
                 output = MagicMock()
                 batch = MagicMock()
-                gui.show_changed_dogs(output, MagicMock(), "Max", gender, redownload=MagicMock(),
+                single = MagicMock()
+                gui.show_changed_dogs(output, MagicMock(), "Max", gender, redownload=single,
                                       download_all=batch)
-                for binding in output.tag_bind.call_args_list:
-                    if binding.args[:2] == ("download_all", "<Button-1>"):
-                        binding.args[2](None)
+                labels = []
+                for call in output.method_calls:
+                    if call[0] == "add_download_button":
+                        label, invoke = call.args
+                        invoke()
+                        if not label.startswith("Alle"):
+                            part = {"Text neu laden": "text", "Fotos neu laden": "photos"}[label]
+                            single.assert_called_with(gender, "Max", part)
+                    elif call[0] == "insert" and call.args[1:] == (" ✔", "new"):
+                        labels.append(label)
+                self.assertEqual(single.call_count, 2)
                 lines = [call.args[1:] for call in output.insert.call_args_list]
                 self.assertTrue(any("Schutzgebühr" in line[0] for line in lines))
-                labels = [lines[i-1][0] for i, line in enumerate(lines) if line == (" ✔", "new")]
                 if len(labels) == 2:
                     batch.assert_not_called()
                 else:
