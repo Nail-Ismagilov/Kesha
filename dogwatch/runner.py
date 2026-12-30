@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 
 from . import http
-from .checks import DEFAULT_CHECKS
+from .checks import DEFAULT_CHECKS, check_description
 from .context import Context
 from .models import Finding, RunResult
 from .page import PageData, parse_page
@@ -103,5 +103,7 @@ def run(dogs, store, checks=DEFAULT_CHECKS, on_progress=None, workers=DEFAULT_WO
         result.cached += 1 if out.from_cache else 0
         result.findings.extend(out.findings)
         result.warnings.extend(out.warnings)
+    if check_description in checks:
+        store.save_text_run([dog.key for dog, out in zip(dogs, outcomes) if out.error is None])
     result.seconds = time.monotonic() - started
     return result

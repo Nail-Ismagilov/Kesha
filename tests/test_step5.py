@@ -7,7 +7,9 @@ from dogwatch import DogRef, Finding
 from source.dogwatch_adapter import (CHANGED_SECTION, DB_NAME, build_dog_refs,
                                      parse_changed_entries, reason_for, run_dogwatch,
                                      write_changed_section)
-from source.dogwatch_adapter import group_change_reasons
+from source.dogwatch_adapter import group_change_reasons, text_run_choices
+from dogwatch import Store
+from pathlib import Path
 
 
 class ChangeReasonDisplayTests(unittest.TestCase):
@@ -184,6 +186,46 @@ class EndToEnd(unittest.TestCase):
             s = run_dogwatch(plans, dogs_path=root, report_path=os.path.join(root, "r"),
                              reist_bald=REIST_BALD, fetch=fetch)
             self.assertEqual((s.checked, len(s.errors), s.n_changed), (0, 1, 0))
+
+
+class TextHistoryTests(unittest.TestCase):
+    def test_select_run_without_rotating_history_or_overwriting_report(self):
+        with tempfile.TemporaryDirectory() as root:
+            plans = [plan("Rüden", [pet("benny")])]
+            kw = dict(dogs_path=root, report_path=root, reist_bald=[],
+                      fetch=lambda url: html("benny", price, 0, wording))
+            for price, wording in [(400, "A"), (490, "B"), (590, "C"), (590, "C")]:
+                run_dogwatch(plans, **kw)
+            choices = text_run_choices(root)
+            self.assertEqual(list(choices.values()), [4, 3, 2])
+            report = Path(root, "Rüden_report.txt")
+            before = report.read_bytes()
+            old = run_dogwatch(plans, text_run=2, **kw)
+            reasons = group_change_reasons("; ".join(old.changed["Rüden"]["benny"]))
+            self.assertEqual(set(reasons), {"Text", "Weitere Änderungen"})
+            self.assertEqual(run_dogwatch(plans, text_run=4, **kw).n_changed, 0)
+            plans[0].doglist.pets.append(pet("neu"))
+            self.assertEqual(len(run_dogwatch(plans, text_run=3, **kw).warnings), 1)
+            with self.assertRaises(ValueError):
+                run_dogwatch(plans, text_run=1, **kw)
+            self.assertEqual(text_run_choices(root), choices)
+            self.assertEqual(report.read_bytes(), before)
+            self.assertEqual(run_dogwatch(plans, **kw).n_changed, 0)
+
+    def test_import_existing_baseline_once(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = os.path.join(root, DB_NAME)
+            store = Store(path)
+            store.put_description("Rüden/benny", "digest", "Text", False)
+            store.close()
+            choices = text_run_choices(root)
+            self.assertRegex(next(iter(choices)), r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d .*Altbestand")
+            self.assertEqual(text_run_choices(root), choices)
+            store = Store(path)
+            try:
+                self.assertEqual(store.text_snapshot(1)["Rüden/benny"], ("digest", "Text"))
+            finally:
+                store.close()
 
 
 if __name__ == "__main__":

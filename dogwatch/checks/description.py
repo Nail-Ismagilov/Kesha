@@ -60,13 +60,16 @@ def check_description(dog, page, ctx):
     new_hash = text_hash(new_text)
     old = store.get_description(dog.key)
 
+    store.put_description(dog.key, new_hash, new_text, changed=old is not None and old[0] != new_hash)
     if old is None:
-        store.put_description(dog.key, new_hash, new_text, changed=False)
         return [Finding(dog, "baseline")]
+    return compare_description(dog, old, new_hash, new_text)
+
+
+def compare_description(dog, old, new_hash, new_text):
 
     old_hash, old_text = old
     if old_hash == new_hash:
-        store.put_description(dog.key, new_hash, new_text, changed=False)
         return []
 
     findings = []
@@ -76,5 +79,4 @@ def check_description(dog, page, ctx):
     old_rest, new_rest = _without_price(old_text), _without_price(new_text)
     if normalize(old_rest) != normalize(new_rest) or not findings:
         findings.append(Finding(dog, "description", _summary(old_rest, new_rest)))
-    store.put_description(dog.key, new_hash, new_text, changed=True)
     return findings
